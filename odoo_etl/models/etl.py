@@ -442,6 +442,12 @@ class ETLModel(models.Model):
         
     @api.model
     def load_records_in_batches(self, odoo_name, odoo_columns, batch_size=5000, **kwargs):
+        # One temp dir per call, always removed: a shared /tmp let a crashed or concurrent
+        # run leave batch_*.parquet files that the glob below picked up ("schema lengths differ").
+        with tempfile.TemporaryDirectory(prefix='odoo_etl_') as temp_dir:
+            return self._load_records_in_batches(odoo_name, odoo_columns, temp_dir, batch_size, **kwargs)
+
+    def _load_records_in_batches(self, odoo_name, odoo_columns, temp_dir, batch_size=5000, **kwargs):
         """
         Load records in batches of a specified size and process them.
         
@@ -455,7 +461,6 @@ class ETLModel(models.Model):
             Polars DataFrame containing all records.
         """
         offset = 0          # Initialize offset
-        temp_dir = tempfile.gettempdir()  # ✅ OS-agnostic temp folder
         
         fields_info = self.env[odoo_name].fields_get(odoo_columns)
         boolean_fields = [field for field, info in fields_info.items() if info['type'] == 'boolean']
