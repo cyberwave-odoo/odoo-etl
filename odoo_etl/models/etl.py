@@ -785,10 +785,35 @@ class ETLModel(models.Model):
 
 
 
+    @staticmethod
+    def _changed_values(record, values):
+        """Only the values that differ from the record: writing an unchanged field still recomputes every stored
+        field depending on it (e.g. op.batch.school_id -> registrations, schedules, sessions...), which runs the
+        server out of memory when a whole table is rewritten."""
+        changed = {}
+        for name, value in values.items():
+            field = record._fields.get(name)
+            if field is None or field.type in ('one2many', 'many2many'):
+                changed[name] = value
+                continue
+            try:
+                # empty many2one comes as 0 (polars nulls are filled), which would read as record id 0
+                cache = field.convert_to_cache(value or False if field.type == 'many2one' else value, record, validate=False)
+                new = field.convert_to_record(cache, record)
+                same = (new or False) == (record[name] or False)
+            except Exception:  # can't compare: write it, as before
+                same = False
+            if not same:
+                changed[name] = value
+        return changed
+
     def update_record(self, record_id, values):
         try:
             with self.env.cr.savepoint():
-                self.env[self.odoo_name].browse(record_id).with_context(tracking_disable=True, mail_notrack=True).write(values)
+                record = self.env[self.odoo_name].browse(record_id).with_context(tracking_disable=True, mail_notrack=True)
+                values = self._changed_values(record, values)
+                if values:
+                    record.write(values)
         except Exception as ex:
             _logger.error(f"Error details update: {ex}")
             self.env['etl.log'].create({
